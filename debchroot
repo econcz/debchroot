@@ -1,43 +1,53 @@
-#!/bin/zsh
+#!/usr/bin/env zsh
 
 # ============================================================================ #
-# ==== Version 1.1.4  31mar2024  ============================================= #
+# ==== Version 1.2.0  05dec2026  ============================================= #
 # ==== (c) IB                    ============================================= #
 # ============================================================================ #
+
+setopt EXTENDED_GLOB PIPE_FAIL
+self____________="${0:A}"
+start_folder____="$PWD"
+cd /
+
+die() { echo "$1" >&2                                                ; exit 1; }
+
+# display /help/ ============================================================= #
+####
+[[ "$1" == "--help"                                                        ]] &&
+{ echo "type $self____________ --info    to display the chroot parameters"
+  echo "type $self____________ --install to install the chroot environment"
+  echo "type $self____________ --setup   to set up the chroot environment"
+  echo "type $self____________ --setup+  same + add symlinks in /usr/lib/"
+  echo "type $self____________ --umount  to unmount the chroot environment"
+  echo "type $self____________ --umount+ same + remove the added symlinks"
+  echo "type $self____________ --backup  to backup unsynced folders/files"
+  echo "type $self____________ --restore to restore the chroot environment"
+  echo "type $self____________ <cmd>     to run <cmd> under chroot"
+  echo ""
+  echo "NB type DISPLAY=:1 CHROOT_USER=root ARCH=i386 SUITE=bookworm"          \
+       "APTSOURCE=http://deb.debian.org/debian/ APPS=\"stata evince\""         \
+       "BACKUP=/path/to/folder $self____________ <flag|cmd>"                   \
+       "to change default parameters"
+  echo ""
+  echo "NB a single <cmd> in quotes can be a shell command with pipes etc.,"
+  echo "   <cmd> with separate arguments gets them exactly as typed"
+  echo ""
+  echo "NB type host <nohup> <cmd> under [chroot] to run a command in [host]"
+  echo "   to avoid password, please add these lines to /etc/ssh/sshd_config"
+  echo ""
+  echo "AuthorizedKeysCommand /bin/sh -c \"cat %h/.ssh/authorized_keys.d/*\""
+  echo "AuthorizedKeysCommandUser root"
+  echo ""
+  echo "PS to speed up chroot, you may want to add this line to your crontab"
+  echo ""
+  echo "* * * * *  renice -n -20 \$(ps aux | grep qemu-binfmt |"               \
+       "grep -v grep | awk '{print \$2}') &> /dev/null"              ; exit 0; }
 
 # check if the user is /root/, or exit with error ============================ #
 ####
 [[ $EUID -ne 0                                                             ]] &&
-{ echo "This script must be run as root!"                            ; exit 1; }
-# an extra line to even the total number
-
-# display /help/ ============================================================= #
-####
-[[ $@ == "--help"                                                          ]] &&
-{ echo "type $(readlink -f "$0") --info    to display the chroot parameters" ;
-  echo "type $(readlink -f "$0") --install to install the chroot environment";
-  echo "type $(readlink -f "$0") --setup   to set up the chroot environment" ;
-  echo "type $(readlink -f "$0") --setup+  same + add symlinks in /usr/lib/" ;
-  echo "type $(readlink -f "$0") --umount  to unmount the chroot environment";
-  echo "type $(readlink -f "$0") --umount+ same + remove the added symlinks" ;
-  echo "type $(readlink -f "$0") --backup  to backup unsynced folders/files" ;
-  echo "type $(readlink -f "$0") --restore to restore the chroot environment";
-  echo "type $(readlink -f "$0") <cmd>     to run <cmd> under chroot"        ;
-  echo ""                                                                    ;
-  echo "NB type DISPLAY=:1 CHROOT_USER=root ARCH=i386 SUITE=jessie"          \
-       "APTSOURCE=http://archive.debian.org/debian/ $(readlink -f "$0")"     \
-       "<flag|cmd> to change default parameters"                             ;
-  echo ""                                                                    ;
-  echo "NB type host <nohup> <cmd> under [chroot] to run a command in [host]";
-  echo "   to avoid password, please add these lines to /etc/ssh/sshd_config";
-  echo ""                                                                    ;
-  echo "AuthorizedKeysCommand /bin/sh -c \"cat %h/.ssh/authorized_keys.d/*\"";
-  echo "AuthorizedKeysCommandUser root"                                      ;
-  echo ""                                                                    ;
-  echo "PS to speed up chroot, you may want to add this line to your crontab";
-  echo ""                                                                    ;
-  echo "* * * * *  renice -n -20 \$(ps aux | grep qemu-binfmt |"             \
-       "grep -v grep | awk '{print \$2}') &> /dev/null"              ; exit 0; }
+die "This script must be run as root!"
 
 # ============================================================================ #
 # ==== Configuration ========================================================= #
@@ -45,269 +55,703 @@
 
 # /general configuration/ (general variables) -------------------------------- #
 ####
-display_________="$DISPLAY$([[ $DISPLAY == "" ]] && echo :0)"
-user____________="$CHROOT_USER$([[ $CHROOT_USER == "" ]] && echo $SUDO_USER)"
-user_home_______="$(eval echo ~$user____________)"
+display_________="${DISPLAY:-:0}"
+user____________="${CHROOT_USER:-$SUDO_USER}"
+user_home_______="$(getent passwd "$user____________" | cut -d: -f6)"
 user_shell______="/bin/bash"
 user_folders____=("/" "/.config/")                     `# folder/* to mount`
 skip_names______=("*conda*" "R" "go")                  `# skip on mount`
-chroot_arch_____="$ARCH$([[ $ARCH == "" ]] && echo amd64)"
-chroot_suite____="$(curl -s http://deb.debian.org/debian/     2> /dev/null  |  \
-                    grep -E 's/.*D.*[0-9]' | tail -1                        |  \
-                    sed  -E -e 's/(^.+\s+|[</]{2}.+)//g')"
-chroot_suite____="$SUITE$([[ $SUITE == "" ]] && echo $chroot_suite____)"
-chroot_aptsource="http://deb.debian.org/debian/"
-chroot_aptsource="$APTSOURCE$([[ $APTSOURCE == "" ]] && echo $chroot_aptsource)"
-path_backup_file="~"
-path_backup_file="${path_backup_file}backup_chroot_${chroot_arch_____}.7z"
+chroot_arch_____="${ARCH:-amd64}"
+chroot_suite____="$SUITE"                              `# "": the stable one`
+chroot_aptsource="${APTSOURCE:-http://deb.debian.org/debian/}"
+path_backup_dir_=("$user_home_______")                 `# exactly one folder`
 path_chroot_____="/var/chroot_${chroot_arch_____}"     `# no trailing slash!`
 path_local_sw___="/opt"                                `# no trailing slash!`
                                         # <!-- concrete apps --------------- -->
+# apps to set up: ampl crossover evince gams regimeduck stata texmacs
+apps____________=()
+path_ampl_______=("$user_home_______"/(#i)*ampl*gz(N.om[1]))
+path_crossover__=("$user_home_______"/(#i)*crossover*.deb(N.om[1]))
+path_gams_______=("$user_home_______"/(#i)*gams*exe(N.om[1]))
+path_stata______=("$user_home_______"/(#i)*stata*gz(N.om[1]))
                                         # <!-- /concrete apps--------------- -->
 
-# /user-defined functions/ --------------------------------------------------- #
+# /checks/ (the paths below are deleted and mounted by root) ----------------- #
 ####
+[[ -z "$BACKUP"                                                            ]] ||
+path_backup_dir_=("${${(M)BACKUP:#/*}:-$start_folder____/$BACKUP}")
+[[ -z "${APPS+set}"                                                        ]] ||
+apps____________=(${=APPS})
+[[ -n "$user____________"                                                  ]] ||
+die "Please run the script with sudo or set CHROOT_USER!"
+[[ -d "$user_home_______"                                                  ]] ||
+die "The user $user____________ has no home folder!"
+[[ "$chroot_arch_____" == [a-z0-9]##                                       ]] ||
+die "Wrong architecture: $chroot_arch_____"
+[[ "$chroot_suite____" == [a-z0-9.-]#                                      ]] ||
+die "Wrong suite: $chroot_suite____"
+user_id_________="$(id -u "$user____________")"
+user_group______="$(id -g "$user____________")"
+path_real_______="${path_chroot_____:A}"               `# if it is a symlink`
+path_backup_file="${path_backup_dir_[1]}/backup_chroot_${chroot_arch_____}.7z"
+
+# /user-defined functions/ (helpers) ----------------------------------------- #
+####
+find_backup_dir() {
+    (( $#path_backup_dir_ == 1 ))                                             ||
+    die "Please attach the backup drive or set BACKUP=<folder>!"
+    [[ -d "$path_backup_dir_[1]"                                           ]] ||
+    die "There is no backup folder '${path_backup_dir_[1]}'!"
+    [[ "${path_backup_file:A}" != "$path_real_______"/*                    ]] ||
+    die "The backup folder must not be inside the chroot!"
+}
+find_chroot() {
+    [[ -d "$path_chroot_____"/etc && -d "$path_chroot_____"/usr            ]] ||
+    die "There is no chroot in $path_chroot_____, please use --install!"
+}
+find_mounts() {
+    # list the mounts under the folder $1 in $reply, the newest first
+    local dev dir rest
+    reply=()
+    while read -r dev dir rest                                            ; do
+        dir="${(g:o:)dir}"                             `# \040 is a space`
+        [[ "$dir" != "$1"/*                                                ]] ||
+        reply=("$dir" "${reply[@]}")
+    done < /proc/self/mounts
+}
+remove_folder() {
+    # never delete through a mount: the files in it belong to the host
+    find_mounts "${1:A}"
+    (( $#reply == 0 ))                                                        ||
+    die "$1 was not deleted: ${reply[1]} is mounted in it!"
+    rm -rf --one-file-system -- "$1"
+}
+replace_chroot() {
+    # put $1 in place of the old chroot, which is deleted only afterwards
+    local old="${path_real_______}.old"
+    if [[ -e "$path_real_______"                                        ]]; then
+        # an earlier deletion of the old chroot may have been interrupted
+        [[ ! -e "$old"                                                     ]] ||
+        remove_folder "$old"
+        mv -T -- "$path_real_______" "$old"                                   ||
+        die "Cannot move $path_real_______; the new chroot is in $1."
+    fi
+    mv -T -- "$1" "$path_real_______"                                         ||
+    { [[ ! -e "$old" ]] || mv -T -- "$old" "$path_real_______"
+      die "Cannot move $1 to $path_real_______!"                             ; }
+    [[ ! -e "$old"                                                         ]] ||
+    remove_folder "$old"
+}
+confirm() {
+    local ans
+    read "ans?"$'\n'"Do you wish to continue? [y/n]"$'\n'": "
+    [[ "${ans//[[:space:]]/}" == [Yy]*                                        ]]
+}
+read_password() {
+    # 7z cannot ask for it itself, as it would read it from the piped data
+    local again=""
+    password________=()
+    read -rs "pass?Password (empty for none): "
+    echo ""
+    if [[ "$1" == "new" && -n "$pass"                                   ]]; then
+        read -rs "again?Repeat the password: "
+        echo ""
+        [[ "$pass" == "$again"                                             ]] ||
+        die "The passwords differ!"
+    fi
+    [[ -z "$pass"                                                          ]] ||
+    password________=("-p$pass")
+}
+in_chroot() {
+    chroot "$path_chroot_____" "$@"
+}
+as_guest() {
+    # run a command as the user, without a shell that could expand its words
+    chroot --userspec="$user_id_________:$user_group______"                    \
+           "$path_chroot_____" "$@"
+}
+is_ours() {
+    # check if $1 is a symlink into the chroot
+    [[ -L "$1" && "$(readlink "$1")" == "$path_chroot_____"/*                 ]]
+}
+enable_qemu() {
+    # enable QEMU bin formats, which the crossover command turns off
+    local cpu entry
+    local -A cpus=(amd64  "x86_64 i386" i386    i386    arm64 aarch64          \
+                   armhf  arm           armel   arm     riscv64 riscv64        \
+                   ppc64el ppc64le      s390x   s390x)
+    [[ "$(dpkg --print-architecture)" != "$chroot_arch_____"               ]] ||
+    return 0
+    for cpu in ${=cpus[$chroot_arch_____]}                                ; do
+        entry="/proc/sys/fs/binfmt_misc/qemu-$cpu"
+        grep -qs "^enabled" "$entry"                                          &&
+        continue
+        update-binfmts --enable "qemu-$cpu"                         &> /dev/null
+        grep -qs "^enabled" "$entry"                                          &&
+        continue
+        [[ ! -e "$entry" ]] || echo -1 > "$entry"
+        [[ ! -e /usr/lib/binfmt.d/"qemu-$cpu.conf"                         ]] ||
+        grep "^:" /usr/lib/binfmt.d/"qemu-$cpu.conf"                           \
+            > /proc/sys/fs/binfmt_misc/register                     2> /dev/null
+    done
+    return 0
+}
+share_display() {
+    # share Xauthority, which is created anew with each session
+    local target="${path_chroot_____}${user_home_______}/.Xauthority"
+    [[ -f "$user_home_______"/.Xauthority && ! -L "$target"                ]] ||
+    return 0
+    cmp -s "$user_home_______"/.Xauthority "$target"                          ||
+    install -m 0600 -o "$user_id_________" -g "$user_group______"              \
+            "$user_home_______"/.Xauthority "$target"               2> /dev/null
+    return 0
+}
+
+# /user-defined functions/ (concrete apps) ----------------------------------- #
+####
+                                        # <!-- concrete apps --------------- -->
+write_launcher() {
+    # create /usr/local/bin/$1 in [host], which runs the rest under chroot
+    local name="$1" output=""
+    shift
+    [[ "$1" != "nohup"                                                     ]] ||
+    output=" > /dev/null"
+    { echo "#!/bin/bash"
+      echo "exec sudo DISPLAY=\"\${DISPLAY:-:0}\" ARCH=$chroot_arch_____"      \
+           "CHROOT_USER=$user____________ \\"
+      echo "    ${(q)self____________} $* \"\$@\"$output"
+    } > /usr/local/bin/"$name"                                                &&
+    chmod 0755 /usr/local/bin/"$name"
+}
+write_wrapper() {
+    # create /usr/local/bin/$1 in [chroot] from the input
+    { echo "#!/bin/bash"; cat                                              ; } |
+    in_chroot tee /usr/local/bin/"$1"                             > /dev/null &&
+    in_chroot chmod 0755 /usr/local/bin/"$1"
+}
+install_folder() {
+    # unpack with the command $3... in a new folder, then name it $1
+    local tmp="$path_chroot_____$path_local_sw___/$1.new" top
+    local name="$1" archive="$2"
+    shift 2
+    remove_folder "$tmp"
+    mkdir -p "$tmp"                                                           &&
+    cp -- "$archive" "$tmp"/installer                                         &&
+    chmod 0755 "$tmp"/installer                                               &&
+    in_chroot bash -c 'cd "$1" && shift && "$@"' bash                          \
+              "$path_local_sw___/$name.new" "$@"                              &&
+    rm -f -- "$tmp"/installer                                                 &&
+    in_chroot setfacl -Rm "u:${user____________}:rwx"                          \
+              "$path_local_sw___/$name.new"                                   ||
+    { remove_folder "$tmp"                                         ; return 1; }
+    top=("$tmp"/*(ND))
+    (( $#top ))                                                               ||
+    { remove_folder "$tmp"                                         ; return 1; }
+    if [[ $#top -eq 1 && -d "$top[1]"                                   ]]; then
+        mv -T -- "$top[1]" "${tmp%.new}" && rmdir "$tmp"
+    else
+        mv -T -- "$tmp" "${tmp%.new}"
+    fi
+}
+update_packages() {
+    # update the package lists, once per run
+    [[ -n "$apt_updated_____"                                              ]] ||
+    in_chroot apt-get update
+    apt_updated_____=1
+}
+install_first() {
+    # install the first of the packages that this Debian has
+    local name
+    for name in "$@"                                                      ; do
+        in_chroot apt-cache policy "$name" 2> /dev/null                        |
+        grep "Candidate: [^(]"                                    > /dev/null ||
+        continue
+        in_chroot apt-get -y install "$name"
+        return
+    done
+    echo "None of these packages was found: $*" >&2
+    return 1
+}
+# AMPL (/<local_sw>/AMPL/)
+setup_ampl() {
+    local dir="$path_chroot_____$path_local_sw___/AMPL"
+    [[ -e "$dir" || $#path_ampl_______ -eq 0                               ]] ||
+    install_folder AMPL "$path_ampl_______[1]" tar xzf installer              ||
+    return 1
+    [[ -e "$dir"/ampl                                                      ]] &&
+    write_launcher ampl "$path_local_sw___"/AMPL/ampl
+}
+# CrossOver (/<local_sw>/cxoffice/)
+setup_crossover() {
+    local dir="$path_chroot_____$path_local_sw___/cxoffice"
+    # this file stays if the installation stops halfway, to repeat it
+    local part="$path_chroot_____/var/lib/debchroot/crossover.part"
+    if [[ ( ! -e "$dir" || -e "$part" ) && $#path_crossover__ -eq 1     ]]; then
+        mkdir -p "${part:h}" && touch "$part"                                 &&
+        cp -- "$path_crossover__[1]" "$path_chroot_____"/root/crossover.deb   &&
+        in_chroot dpkg --add-architecture i386                                &&
+        in_chroot apt-get update                                              &&
+        in_chroot apt-get -y install /root/crossover.deb                      &&
+        rm -f -- "$part"                                                      &&
+        in_chroot "$path_local_sw___"/cxoffice/bin/cxfix --auto
+        rm -f -- "$path_chroot_____"/root/crossover.deb
+    fi
+    [[ -e "$dir" && ! -e "$part"                                              ]]
+}
+# evince (to view Stata manuals)
+setup_evince() {
+    write_wrapper evince <<'WRAPPER'
+host DISPLAY="${DISPLAY:-:0}" nohup evince "$@" > /dev/null
+WRAPPER
+}
+# GAMS (/<local_sw>/GAMS/)
+setup_gams() {
+    local dir="$path_chroot_____$path_local_sw___/GAMS"
+    [[ -e "$dir" || $#path_gams_______ -eq 0                               ]] ||
+    install_folder GAMS "$path_gams_______[1]" ./installer                    ||
+    return 1
+    [[ -e "$dir"/gams                                                      ]] &&
+    write_launcher gams "$path_local_sw___"/GAMS/gams
+}
+# regimeduck (a utility to mount cloud storages, requires rclone)
+setup_regimeduck() {
+    write_wrapper regimeduck <<'WRAPPER'
+if [[ $EUID -eq 0 ]]; then
+    host sudo regimeduck "$@"
+else
+    host regimeduck "$@"
+fi
+WRAPPER
+}
+umount_regimeduck() {
+    (( $+commands[regimeduck] ))                                              ||
+    return 0
+    timeout 60 su -l "$user____________" -c "sudo regimeduck --exit"           \
+        < /dev/null                                                 &> /dev/null
+    return 0
+}
+# Stata BE/SE/MP (/<local_sw>/stata/)
+setup_stata() {
+    local dir="$path_chroot_____$path_local_sw___/stata" i j
+    local apt="$path_chroot_____/etc/apt"
+    if [[ ! -e "$dir" && $#path_stata______ -eq 1                       ]]; then
+        update_packages
+        # Debian 13 has no libncurses5: take only this package from Debian 12
+        in_chroot apt-cache policy libncurses5                                 |
+        grep "Candidate: [^(]"                                    > /dev/null ||
+        { echo "deb http://deb.debian.org/debian/ bookworm main"               \
+              > "$apt"/sources.list.d/bookworm_ncurses5.list
+          printf '%s\n' "Package: *" "Pin: release n=bookworm"                 \
+              "Pin-Priority: -1" "" "Package: libncurses5 libtinfo5"           \
+              "Pin: release n=bookworm" "Pin-Priority: 100"                    \
+              > "$apt"/preferences.d/bookworm_ncurses5
+          in_chroot apt-get update                                           ; }
+        install_first libncurses5                                             &&
+        install_first libgtk2.0-0t64 libgtk2.0-0                              ||
+        return 1
+        remove_folder "$dir.new"
+        mkdir -p "$dir.new"                                                   &&
+        tar xzf "$path_stata______[1]" -C "$dir.new"                          &&
+        mv -T -- "$dir.new" "$dir"                                            &&
+        ( cd "$dir" && ./install )                                            &&
+        in_chroot setfacl -Rm "u:${user____________}:rwx"                      \
+                  "$path_local_sw___"/stata                                   &&
+        as_guest env HOME="$user_home_______"                                  \
+                 bash -c 'cd "$1" && ./stinit' bash "$path_local_sw___"/stata
+        # without a license, the next setup starts again
+        [[ -e "$dir"/stata.lic                                             ]] ||
+        { remove_folder "$dir"                                     ; return 1; }
+        as_guest env HOME="$user_home_______" bash -c                          \
+                  'cd && echo exit | "$1"/stata' bash                          \
+                  "$path_local_sw___"/stata                         &> /dev/null
+        # settings of the user, if they are kept next to the installer
+        j=("$path_chroot_____$user_home_______"/.stata[0-9]*(N/))
+        i=("${path_stata______[1]:h}"/3_Stata/*(N))
+        (( $#i == 0 || $#j != 1 ))                                            ||
+        { as_guest mkdir -p -- "${j[1]#$path_chroot_____}"/.user_prefs        &&
+          cp -R -- "${i[@]}" "$j[1]"/.user_prefs/                             &&
+          chown -R "$user_id_________:$user_group______" "$j[1]"/.user_prefs; }
+    fi
+    [[ -e "$dir"/stata                                                     ]] ||
+    return 1
+    # use the settings of the guest in [host], unless it has its own
+    for i in "$path_chroot_____$user_home_______"/.stata[0-9]*(N/)        ; do
+        j="$user_home_______/${i:t}"
+        if is_ours "$j" || [[ ! -e "$j" && ! -L "$j"                    ]]; then
+            ln -sfn -- "$i" "$j"
+        fi
+    done
+    for i in stata stata-se stata-mp xstata xstata-se xstata-mp           ; do
+        [[ -e "$dir/$i"                                                    ]] ||
+        continue
+        in_chroot ln -sfn "$path_local_sw___/stata/$i" /usr/local/bin/"$i"
+        [[ "$i" == x*                                                      ]] &&
+        write_launcher "$i" nohup "$i"                                        ||
+        write_launcher "$i" "$i"
+    done
+}
+# TeXmacs (from Debian, or else from the TeXmacs website)
+setup_texmacs() {
+    local apt="$path_chroot_____/etc/apt"
+    local url="https://ftp.texmacs.org/TeXmacs/tmftp/repos/apt/"
+    local key="/etc/apt/keyrings/texmacs.asc"
+    if ! in_chroot which texmacs                              &> /dev/null; then
+        update_packages
+        in_chroot apt-cache policy texmacs                                     |
+        grep "Candidate: [^(]"                                    > /dev/null ||
+        { mkdir -p "$apt"/keyrings                                            &&
+          curl -fsSL "${url}apt-texmacs.asc"                                   \
+              -o "$path_chroot_____$key"                                      &&
+          echo "deb [arch=$chroot_arch_____ signed-by=$key] $url"              \
+               "$(guest_suite) universe"                                       \
+              > "$apt"/sources.list.d/texmacs.list                            &&
+          in_chroot apt-get update ; }                                        &&
+        install_first texmacs                                                 ||
+        return 1
+    fi
+    write_launcher texmacs texmacs
+}
+                                        # <!-- /concrete apps--------------- -->
+
+# /user-defined functions/ (chroot) ------------------------------------------ #
+####
+guest_suite() {
+    # the suite of the installed chroot
+    sed -n 's/^VERSION_CODENAME=//p' "$path_chroot_____"/etc/os-release        \
+        2> /dev/null
+}
 chroot_backup() {
+    local part="${path_backup_file}.part" pass
+    find_chroot
+    find_backup_dir
+    read_password new
     # unmount the chroot filesystem(s), user folder(s), and media
-    chroot_umount 0   "$1"                                    2> /dev/null
-    # backup the chroot
+    chroot_umount 0                                                  > /dev/null
+    # backup the chroot, keeping the previous backup until it is complete
     echo "Chroot backup initiated. Compressing folders/files..."
-    rm  -rf            "${path_backup_file}"
-    cd                 "${path_chroot_____}"
-    tar czf  -         *                                                       |
-    7z  a    -si       "${path_backup_file}"               -p 2> /dev/null    ||
-    { echo "There was a problem with the backup file '${path_backup_file}'!" ;
-      exit 1                                                                 ; }
+    rm -f -- "$part"
+    ( umask 077
+      tar czf - --one-file-system --numeric-owner --acls --xattrs              \
+          -C "$path_chroot_____" .                                             |
+      7z a -t7z -si"${path_backup_file:t:r}" "${password________[@]}"          \
+          "$part" > /dev/null )                                               &&
+    mv -f -- "$part" "$path_backup_file"                                      ||
+    { rm -f -- "$part"
+      ( chroot_setup 1 0 )
+      die "There was a problem with the backup file '$path_backup_file'!"    ; }
     # finish
     echo "Backup is complete! Setting up chroot..."
-    chroot_setup  1 1 "$1"
+    chroot_setup 1 1
 }
 chroot_install() {
-    # unmount the chroot filesystem(s), user folder(s), and media
-    chroot_umount 0   "$1"                                    2> /dev/null
+    local new="${path_real_______}.new" uid="$user_id_________"
+    (( $+commands[debootstrap] ))                                             ||
+    die "Please install debootstrap (e.g., via a docker image)!"
+    # the Debian version, if not given, is the current stable one
+    [[ -n "$chroot_suite____"                                              ]] ||
+    chroot_suite____="$(
+        curl -fsSL "${chroot_aptsource%/}"/dists/stable/Release                |
+        sed -n 's/^Codename: //p')"
+    [[ -n "$chroot_suite____"                                              ]] ||
+    die "Cannot find the current suite, please set SUITE=<name>!"
     # install the chroot
     echo "Script requirements:"
-    echo -e "    debootstrap (e.g., via a docker image)"
-    echo -e "    qemu-user-static"
-    echo -e "    p7zip\n"
+    echo "    debootstrap (e.g., via a docker image)"
+    echo "    qemu-user-static"
+    echo "    p7zip-full (7zip since Debian 13)"
+    echo ""
     echo "This script will"
-    echo -e "    create a new Debian ${chroot_suite____} ${chroot_arch_____}"  \
-            "chroot in ${path_chroot_____} from source ${chroot_aptsource}\n"
-    read "ans?$(echo $'\n')Do you wish to continue? [y/n]$(echo $'\n: ')"
-    [[ $(echo ${ans} | tr -d '[:space:]') != [Yy]*                         ]] &&
+    echo "    create a new Debian $chroot_suite____ $chroot_arch_____"         \
+         "chroot in $path_chroot_____ from source $chroot_aptsource"
+    [[ ! -e "$path_chroot_____"                                            ]] ||
+    echo "    and then DELETE the present chroot in $path_chroot_____"
+    confirm                                                                   ||
     exit 0
     echo "Chroot installation initiated. Running debootstrap..."
-    rm  -rf            "${path_chroot_____}"
-    mkdir       -p     "${path_chroot_____}"
-    debootstrap --arch "${chroot_arch_____}" "${chroot_suite____}"             \
-                       "${path_chroot_____}" "${chroot_aptsource}"            ||
-    {
-        echo "Debootstrap failed, please make sure it is executable from root!"
-        exit 0
-    }
+    enable_qemu
+    remove_folder "$new"
+    mkdir -p "$new"                                                           &&
+    debootstrap --arch "$chroot_arch_____" "$chroot_suite____"                 \
+                "$new" "$chroot_aptsource"                                    ||
+    die "Debootstrap failed, please make sure it is executable from root!"
+    # unmount the chroot filesystem(s), user folder(s), and media
+    [[ ! -e "$path_chroot_____"                                            ]] ||
+    chroot_umount 0                                                  > /dev/null
+    replace_chroot "$new"
+    # the same user and group numbers as in [host], as they share the folders
+    [[ "$uid" -eq 0                                                        ]] ||
+    { in_chroot groupadd -g "$user_group______" "$user____________"
+      in_chroot useradd -m -d "$user_home_______" -s "$user_shell______"       \
+                -u "$uid" -g "$user_group______" "$user____________" ; }      ||
+    die "Cannot create the user $user____________ in the chroot!"
     # finish
     echo "Installation is complete! Setting up chroot..."
-    bash        -c     "chroot_setup 1 0; exit 0"             2> /dev/null
-    chroot             "${path_chroot_____}"                                   \
-    bash        -c     "apt -y install locales acl sudo openssh-server         \
-                                       python3-pip python3-wheel python3-venv  \
-                                       pipx curl wget p7zip                  ; \
-                        dpkg-reconfigure locales                             ; \
-                        useradd -m -d '${user_home_______}'                    \
-                                       ${user____________}    2> /dev/null   ; \
-                        passwd         ${user____________}                   ; \
-                        for i in tty sudo adm cdrom audio video plugdev        \
-                                     input netdev dialout                ; do  \
-                        usermod -a -G \$i ${user____________}            ; done"
-    chroot_setup  1 1 "$1"
+    chroot_setup 1 0 bare
+    in_chroot apt-get update                                                  ||
+    die "Cannot read the package lists of $chroot_aptsource!"
+    # keep the files shared by [host], such as sudoers, without asking
+    in_chroot apt-get -o Dpkg::Options::=--force-confold -y install            \
+              locales acl sudo openssh-server                                  \
+              python3-pip python3-wheel python3-venv curl wget                &&
+    install_first p7zip 7zip                                                  ||
+    die "Cannot install the basic packages in the chroot!"
+    # old versions of Debian do not have it
+    install_first pipx
+    in_chroot dpkg-reconfigure locales
+    in_chroot passwd "$user____________"
+    for i in tty sudo adm cdrom audio video plugdev input netdev dialout  ; do
+        in_chroot usermod -a -G "$i" "$user____________"
+    done
+    chroot_setup 1 1
 }
 chroot_restore() {
-    # unmount the chroot filesystem(s), user folder(s), and media
-    chroot_umount 0   "$1"                                    2> /dev/null
+    local new="${path_real_______}.new" pass
+    # check the backup before anything else
+    find_backup_dir
+    [[ -s "$path_backup_file"                                              ]] ||
+    die "There is no backup file '$path_backup_file'!"
     # restore the chroot
     echo "This script will"
-    echo -e "    delete the folder ${path_chroot_____} from disk (if present)" \
-            "and replace it with the contents of '${path_backup_file}'\n"
-    read "ans?$(echo $'\n')Do you wish to continue? [y/n]$(echo $'\n: ')"
-    [[ $(echo ${ans} | tr -d '[:space:]') != [Yy]*                         ]] &&
+    echo "    unpack '$path_backup_file'"
+    echo "    and then replace the folder $path_chroot_____ with its contents"
+    confirm                                                                   ||
     exit 0
+    read_password
     echo "Chroot restore initiated. Decompressing folders/files..."
-    rm  -rf            "${path_chroot_____}"                                   \
-                  /tmp/"$(basename "${path_backup_file}" | sed -e 's/.7z//')"
-    mkdir    -p        "${path_chroot_____}"           `# no 7z x -so for *.7z`
-    7z  x              "${path_backup_file}" -O/tmp/          2> /dev/null
-    tar xzf       /tmp/"$(basename "${path_backup_file}" | sed -e 's/.7z//')"  \
-             -C        "${path_chroot_____}"/                 2> /dev/null    &&
-    rm  -f        /tmp/"$(basename "${path_backup_file}" | sed -e 's/.7z//')" ||
-    { echo "There was a problem with the backup file '${path_backup_file}'!" ;
-      exit 1                                                                 ; }
-    setfacl -Rm u:"${user____________}":rwx          "${path_chroot_____}"
+    remove_folder "$new"
+    mkdir -p "$new"                                                           &&
+    7z x -so "${password________[@]}" "$path_backup_file" < /dev/null          |
+    tar xpzf - --numeric-owner --acls --xattrs --xattrs-include='*'            \
+        -C "$new"                                                             &&
+    [[ -d "$new"/etc && -d "$new"/usr                                      ]] ||
+    { remove_folder "$new"
+      echo "The present chroot was not changed." >&2
+      die "There was a problem with the backup file '$path_backup_file'!"    ; }
+    # unmount the chroot filesystem(s), user folder(s), and media
+    [[ ! -e "$path_chroot_____"                                            ]] ||
+    chroot_umount 0                                                  > /dev/null
+    replace_chroot "$new"
+    # the user may change the local software, but not the system
+    [[ ! -d "$path_chroot_____$path_local_sw___"                           ]] ||
+    setfacl -RPm "u:${user____________}:rwx"                                   \
+            "$path_chroot_____$path_local_sw___"
     # finish
     echo "Restoration is complete! Setting up chroot..."
-    chroot_setup  1 1 "$1"
+    chroot_setup 1 1
 }
-chroot_setup()   {
+chroot_setup() {
     # $1 == 0    do not mount the chroot filesystem(s) on start
     # $2 == 0    do not print message on finish
-    # unmount the chroot filesystem(s), user folder(s), and media
-    [[ $1 -eq 1                                                            ]] &&
-    chroot_umount 0   "$3"                                    2> /dev/null
-    # mount the chroot filesystem(s)
-    [[ $1 -eq 1                                                            ]] &&
-    mount -t      proc proc "${path_chroot_____}"/proc                        &&
-    mount -t      sysfs sys "${path_chroot_____}"/sys                         &&
-    mount -o bind /run      "${path_chroot_____}"/run                         &&
-    mount -o bind /dev      "${path_chroot_____}"/dev                         &&
-    mount -o bind /dev/pts  "${path_chroot_____}"/dev/pts                     &&
-    chmod         0777      "${path_chroot_____}"/tmp
-    # mount user folder(s)
-    [[ $1 -eq 1                                                               &&
-       $( ls "${user_home_______}"/)                                 != "" ]] &&
-    for d in "${user_folders____[@]}"; do for i in "${user_home_______}$d"*/; do
-    for s in "${skip_names______[@]}"                                       ; do
-    eval     "[[ \"$(basename "$i")\" == $s ]] && continue 2"             ; done
-    rm    -rf          "${path_chroot_____}$i"
-    chroot   "${path_chroot_____}" su "${user____________}" -c                 \
-             "mkdir -p \"$i\""
-    mount --rbind "$i" "${path_chroot_____}$i"                      ; done; done
-    # mount media (to chroot)
-    [[ $1 -eq 1                                                               &&
-       $((ls /media/"${user____________}"/) 2> /dev/null)            != "" ]] &&
-    for i in /media/"${user____________}"/*                               ; do
-    chroot   "${path_chroot_____}" mkdir   -p                              "$i"
-    chroot   "${path_chroot_____}" setfacl -Rm u:"${user____________}":rwx "$i"
-    mount    "$(mount | grep "$i" | awk '{print $1}')"                         \
-             "${path_chroot_____}/$i"                                     ; done
-    # reload the systemd configuration
-    [[ $1 -eq 1                                                            ]] &&
-    systemctl daemon-reload                                   &> /dev/null
+    # $3 == +    add symlinks to the libraries in [host]
+    # $3 == bare only mount, as the packages are not installed yet
+    local i j s dir failed
+    failed=()
+    find_chroot
+    enable_qemu
+    if [[ $1 -eq 1                                                      ]]; then
+        # unmount the chroot filesystem(s), user folder(s), and media
+        chroot_umount 0                                              > /dev/null
+        # older versions gave the user access to all files of the system
+        if getfacl -cp "$path_chroot_____"/etc/shadow 2> /dev/null             |
+           grep "^user:[^:]"                                   > /dev/null; then
+            echo "Removing the user's access to the system files..."
+            find "$path_chroot_____"/ -xdev                                    \
+                 -path "$path_chroot_____$path_local_sw___" -prune -o          \
+                 ! -type l -exec setfacl -b {} +
+        fi
+        # mount the chroot filesystem(s)
+        mount -t proc  proc "$path_chroot_____"/proc                          &&
+        mount -t sysfs sys  "$path_chroot_____"/sys                           ||
+        die "Cannot mount the chroot filesystem(s)!"
+        for i in /run /dev /dev/pts                                       ; do
+            mount -o bind "$i" "$path_chroot_____$i"                          &&
+            mount --make-rslave "$path_chroot_____$i"                         ||
+            die "Cannot mount $i in the chroot!"
+        done
+        chmod 1777 "$path_chroot_____"/tmp
+        # share the Unix-domain sockets of the display
+        if [[ -d /tmp/.X11-unix                                         ]]; then
+            mkdir -p "$path_chroot_____"/tmp/.X11-unix                        &&
+            mount -o bind /tmp/.X11-unix "$path_chroot_____"/tmp/.X11-unix    &&
+            mount --make-rslave "$path_chroot_____"/tmp/.X11-unix
+        fi
+        # mount user folder(s); as slaves, so that unmounting them here never
+        # unmounts anything in [host]
+        for dir in "${user_folders____[@]}"                               ; do
+            for i in "$user_home_______$dir"*(N-/)                        ; do
+                for s in "${skip_names______[@]}"                         ; do
+                    [[ "${i:t}" != ${~s}                                   ]] ||
+                    continue 2
+                done
+                as_guest mkdir -p -- "$i"                           2> /dev/null
+                [[ -d "$path_chroot_____$i" && ! -L "$path_chroot_____$i"  ]] &&
+                mount --rbind "$i" "$path_chroot_____$i"                      &&
+                mount --make-rslave "$path_chroot_____$i"                     ||
+                { echo "Cannot mount $i in the chroot!" >&2
+                  failed+=("$i")                                             ; }
+            done
+        done
+        # mount media (to chroot)
+        for i in /media/"$user____________"/*(N/)                         ; do
+            mountpoint -q "$i"                                                ||
+            continue
+            in_chroot mkdir -p -- "$i"                                        &&
+            mount --rbind "$i" "$path_chroot_____$i"                          &&
+            mount --make-rslave "$path_chroot_____$i"                         ||
+            failed+=("$i")
+        done
+        # reload the systemd configuration
+        systemctl daemon-reload                                     &> /dev/null
+    fi
     # share sudoers, DNS servers, and Xauthority
-    cp    -R /etc/sudoers*                                                     \
-             "${path_chroot_____}"/etc/                       &> /dev/null
-    cp    -R /etc/host*                                                        \
-             "${path_chroot_____}"/etc/                       &> /dev/null
-    cp    -R /etc/resolv.conf                                                  \
-             "${path_chroot_____}"/etc/                       &> /dev/null
-    cp    -R /run/resolvconf/resolv.conf                                       \
-             "${path_chroot_____}"/etc/                       &> /dev/null
-    ln    -f "${user_home_______}"/.Xauthority                                 \
-             "${path_chroot_____}${user_home_______}"/        &> /dev/null
+    cp -R -- /etc/sudoers*(N) /etc/host*(N) "$path_chroot_____"/etc/
+    cp -L --remove-destination /etc/resolv.conf "$path_chroot_____"/etc/       \
+        2> /dev/null
+    share_display
+    [[ "$3" != "bare"                                                      ]] ||
+    return 0
                                         # <!-- run apps without chroot ----- -->
     # symlinks to architecture-specific libraries in [host]
-    [[ $4 != ""                                                            ]] &&
-    cd       "${path_chroot_____}"  && for i in usr/lib/*-linux-gnu       ; do
-    mkdir -p "/$i/"                  ; for j in "$i"/*                    ; do
-    [[ !  -e "/$j"                                                         ]] &&
-    ln    -s "${path_chroot_____}/$j" "/$j"     2> /dev/null        ; done; done
-    [[ $4 != ""                                                            ]] &&
-    ln    -s "${path_chroot_____}"/lib/*-linux-gnu/ld-*.so.2                   \
-             /lib/ld-linux.so.2                 2> /dev/null
+    if [[ "$3" == "+"                                                   ]]; then
+        for i in "$path_chroot_____"/usr/lib/*-linux-gnu*(N/)             ; do
+            dir="/usr/lib/${i:t}"
+            mkdir -p "$dir"
+            for j in "$i"/*(N)                                            ; do
+                [[ -e "$dir/${j:t}" || -L "$dir/${j:t}"                    ]] ||
+                ln -s -- "$j" "$dir/${j:t}"
+            done
+            # the program loader, e.g., /lib64/ld-linux-x86-64.so.2
+            for j in "$i"/ld-linux*.so.*(N)                               ; do
+                dir="/lib"
+                [[ "${j:t}" != ld-linux-x86-64*                            ]] ||
+                dir="/lib64"
+                mkdir -p "$dir"
+                [[ -e "$dir/${j:t}" || -L "$dir/${j:t}"                    ]] ||
+                ln -s -- "$j" "$dir/${j:t}"
+            done
+        done
+    fi
                                         # <!-- /run apps without chroot ---- -->
     # create the [chroot]/usr/local/bin/host to run commands in [host] over SSH
-    mkdir -p "${user_home_______}"/.ssh/authorized_keys.d/                     \
-             "${path_chroot_____}${user_home_______}"/.ssh/
-    cd       "${user_home_______}"/.ssh/
-    su       "${user____________}" -c "(rm -rf /tmp/id_rsa*)  &> /dev/null   ; \
-             ssh-keygen -q -P \"\" -t rsa -b 2048 -f /tmp/id_rsa"
-    mv       /tmp/id_rsa.pub authorized_keys.d/"chroot_${chroot_arch_____}"
-    mv       /tmp/id_rsa "${path_chroot_____}${user_home_______}"/.ssh/
-    chown -R      "${user____________}":"${user____________}"                  \
-                  "${user_home_______}"/.ssh/authorized_keys.d/
-    chmod -R 0600 "${user_home_______}"/.ssh/authorized_keys.d/                \
-                  "${path_chroot_____}${user_home_______}"/.ssh/id*
-    echo     "#!/bin/bash"                                                     |
-    tee      "${path_chroot_____}"/usr/local/bin/host         &> /dev/null    &&
-    echo     "#!/bin/bash"                                                     |
-    tee      "${path_chroot_____}"/usr/local/bin/host         &> /dev/null    &&
-    echo     "ssh -i \"${user_home_______}/.ssh/id_rsa\" -oAddressFamily=inet" \
-             "-oStrictHostKeyChecking=no ${user____________}@localhost"        \
-             "\"\$@\""                                                         |
-    tee   -a      "${path_chroot_____}"/u*/l*/b*/host         &> /dev/null    &&
-    chmod    0755 "${path_chroot_____}"/u*/l*/b*/host
+    chroot_share_key                                                          ||
+    failed+=("host")
                                         # <!-- concrete apps --------------- -->
-    # CrossOver (/<local_sw>/cxoffice/)
-    [[ $chroot_arch_____                                        == "amd64" ]] &&
-    [[ !  -e "${path_chroot_____}${path_local_sw___}"/cxoffice/               &&
-          -e "${path_crossover__}"                                         ]] &&
-    zsh   -c "chroot \"${path_chroot_____}\" dpkg -i \"${path_crossover__}\";  \
-              exit 0"                                         2> /dev/null    &&
-    chroot   "${path_chroot_____}" dpkg    --add-architecture i386            &&
-    chroot   "${path_chroot_____}" bash    -c "apt update; apt -y install -f" &&
-    chroot   "${path_chroot_____}" /opt/cxoffice/bin/cxfix --auto
+    for i in "${apps____________[@]}"                                     ; do
+        "setup_$i"                                                            ||
+        failed+=("$i")
+    done
                                         # <!-- /concrete apps -------------- -->
     # symlinks to [chroot]/<local_sw>/ in [host]/<local_sw>/
-    [[ $( ls "${path_chroot_____}${path_local_sw___}"/)              != "" ]] &&
-    cd       "${path_chroot_____}"  && for i in "${path_local_sw___:1}"/* ; do
-    [[ !  -e "/$i"                                                         ]] &&
-    ln    -s "${path_chroot_____}/$i" "/$i"                               ; done
-                                        # <!-- /concrete apps -------------- -->
-    # symlinks to [chroot]/<local_sw>/ in [host]/<local_sw>/
-    [[ $( ls "${path_chroot_____}${path_local_sw___}"/)              != "" ]] &&
-    cd       "${path_chroot_____}"  && for i in "${path_local_sw___:1}"/* ; do
-    [[ !  -e "/$i"                                                         ]] &&
-    ln    -s "${path_chroot_____}/$i" "/$i"                               ; done
+    mkdir -p "$path_local_sw___"
+    for i in "$path_chroot_____$path_local_sw___"/*(N)                    ; do
+        j="$path_local_sw___/${i:t}"
+        [[ -e "$j" || -L "$j"                                              ]] ||
+        ln -s -- "$i" "$j"
+    done
     # finish
-    [[ $2 -eq 1                                                            ]] &&
-    echo "Chroot setup is complete! Type $3 <cmd> to use."
+    (( $#failed == 0 ))                                                       ||
+    die "Chroot setup is incomplete! Not set up: ${(j:, :)failed}"
+    [[ $2 -ne 1                                                            ]] ||
+    echo "Chroot setup is complete! Type $self____________ <cmd> to use."
 }
-chroot_umount()  {
+chroot_share_key() {
+    # a new key on each setup, valid only for connections from this computer
+    local tmp keys="$user_home_______/.ssh/authorized_keys.d" status_=0
+    local guest="$user_home_______/.ssh"
+    tmp="$(mktemp -d)"                                                        ||
+    return 1
+    ssh-keygen -q -N "" -t ed25519 -C "chroot_$chroot_arch_____"               \
+               -f "$tmp"/key                                                  &&
+    sed -i 's/^/from="127.0.0.1,::1" /' "$tmp"/key.pub                        &&
+    install -d -m 0700 -o "$user_id_________" -g "$user_group______"           \
+            "${keys:h}" "$keys"                                               &&
+    install -m 0600 -o "$user_id_________" -g "$user_group______"              \
+            "$tmp"/key.pub "$keys/chroot_$chroot_arch_____"                   &&
+    as_guest mkdir -p -m 0700 -- "$guest"                                     &&
+    as_guest sh -c 'umask 077; rm -f "$1"; cat > "$1"' sh                      \
+             "$guest"/id_debchroot < "$tmp"/key                               ||
+    status_=1
+    rm -rf -- "$tmp"
+    (( status_ == 0 ))                                                        ||
+    return 1
+    write_host
+}
+write_host() {
+    # several words are quoted one by one, a single one is a shell command
+    { echo "key=${(qq)user_home_______}/.ssh/id_debchroot"
+      echo "user=${(qq)user____________}"
+      cat <<'WRAPPER'
+(( $# < 2 )) || set -- "$(printf '%q ' "$@")"
+exec ssh -i "$key" -oIdentitiesOnly=yes -oAddressFamily=inet \
+         -oStrictHostKeyChecking=no "$user@localhost" "$@"
+WRAPPER
+    } | write_wrapper host
+}
+chroot_umount() {
     # $1 == 0    do not print message on finish
-    # unmount media (from chroot)
-    [[ $(mount | grep -E "/media"                                           |  \
-                 grep    "${path_chroot_____}")                      != "" ]] &&
-    umount -lf "${path_chroot_____}"/media/*/*                &> /dev/null    &&
-    (rmdir     "${path_chroot_____}"/media/*/*)               &> /dev/null
-    sleep 2
-    # unmount user folder(s)
-    [[ $(mount | grep -E "${user_home_______}"                              |  \
-                 grep    "${path_chroot_____}")                      != "" ]] &&
-    for d in "${user_folders____[@]}"; do for i in "${user_home_______}$d"*/; do
-    umount -lf "${path_chroot_____}$i"                        &> /dev/null     \
-                                                                    ; done; done
-    sleep 2
-    # share sudoers, DNS servers, and Xauthority
-    su       "${user____________}" -c "xhost -local:root"     &> /dev/null
-    # unmount the chroot filesystem(s)
-    [[ $(mount | grep -E "/(proc|sys|run|dev)"                              |  \
-                 grep    "${path_chroot_____}")                      != "" ]] &&
-    for i in "/proc" "/sys" "/run" "/dev/pts" "/dev"                      ; do
-    umount -lf "${path_chroot_____}$i"                        &> /dev/null; done
-    sleep 2
+    # $2 == +    remove the symlinks to the libraries in [host]
+    local i j pid pids
+    find_mounts "$path_real_______"
+                                        # <!-- concrete apps --------------- -->
+    (( $#reply == 0 || ! ${apps____________[(Ie)regimeduck]} ))               ||
+    umount_regimeduck
+                                        # <!-- /concrete apps -------------- -->
+    # termination of chroot-based processes
+    for i in TERM KILL                                                    ; do
+        pids=()
+        for pid in /proc/[0-9]*(N:t)                                      ; do
+            j="$(readlink "/proc/$pid/root" 2> /dev/null)"
+            [[ "$j/" != "$path_real_______"/*                              ]] ||
+            pids+=("$pid")
+        done
+        (( $#pids ))                                                          ||
+        break
+        kill -s "$i" "${pids[@]}"                                   2> /dev/null
+        sleep 2
+    done
+    # withdraw the access to the display
+    su "$user____________" -c "xhost -local:root"                   &> /dev/null
+    # unmount media, user folder(s), and the chroot filesystem(s); they are
+    # separated from [host] first, so that nothing is unmounted there
+    find_mounts "$path_real_______"
+    for i in "${reply[@]}"                                                ; do
+        mount --make-private "$i"                                   2> /dev/null
+    done
+    for i in "${reply[@]}"                                                ; do
+        umount "$i" 2> /dev/null || umount -l "$i"                  2> /dev/null
+    done
     # reload the systemd configuration
-    systemctl daemon-reload                                   &> /dev/null
-    [[ $(mount | grep "${path_chroot_____}")                         != "" ]] &&
-    {
-        echo "Unmounting failed, please unmount the filesystem(s) manually!"
-        exit 0
-    }
+    systemctl daemon-reload                                         &> /dev/null
+    find_mounts "$path_real_______"
+    (( $#reply == 0 ))                                                        ||
+    die "Unmounting failed, please unmount the filesystem(s) manually!"
+    for i in "$path_chroot_____"/media/"$user____________"/*(N/)          ; do
+        rmdir -- "$i"                                               2> /dev/null
+    done
                                         # <!-- run apps without chroot ----- -->
     # symlinks to architecture-specific libraries in [host]
-    [[ $3 != ""                                                            ]] &&
-    cd       "${path_chroot_____}"  && for i in usr/lib/*-linux-gnu       ; do
-                                       for j in "$i"/*                    ; do
-    [[ $((ls -ld "/$j") 2> /dev/null | grep  "${path_chroot_____}")  != "" ]] &&
-    rm       -f  "/$j"         ; done; rmdir "/$i"            &> /dev/null; done
-    [[ $3 != ""                                                            ]] &&
-    rm       -f  /lib/ld-linux.so.2
+    if [[ "$2" == "+"                                                   ]]; then
+        for i in /usr/lib/*-linux-gnu*/*(N@) /lib/ld-linux*(N@)                \
+                 /lib64/ld-linux*(N@)                                     ; do
+            is_ours "$i"                                                      &&
+            rm -f -- "$i"
+        done
+        for i in /usr/lib/*-linux-gnu*(N/)                                ; do
+            rmdir -- "$i"                                           2> /dev/null
+        done
+    fi
                                         # <!-- /run apps without chroot ---- -->
     # clear the [chroot]/tmp/ folder
-    (rm -rf  "${path_chroot_____}"/tmp/* )                    &> /dev/null
-    (rm -rf  "${path_chroot_____}"/tmp/.*)                    &> /dev/null
-    chroot   "${path_chroot_____}"                                             \
-    setfacl  -Rm u::rwx /tmp/
-                                        # <!-- concrete apps --------------- -->
-    # termination of chroot-based proccesess
-    ps aux | grep -E "${path_chroot_____}" | grep -v grep                      |
-    awk '{print $2}' | xargs -I {} kill -9 {}                 &> /dev/null
-                                        # <!-- /concrete apps -------------- -->
+    [[ -L "$path_chroot_____"/tmp                                          ]] ||
+    rm -rf --one-file-system -- "$path_chroot_____"/tmp/*(ND)
     # symlinks to [chroot]/<local_sw>/ in [host]/<local_sw>/
-    [[ $( ls "${path_chroot_____}${path_local_sw___}"/)              != "" ]] &&
-    cd       "${path_chroot_____}"  && for i in "${path_local_sw___:1}"/* ; do
-    [[ $((ls -ld "/$i") 2> /dev/null | grep  "${path_chroot_____}")  != "" ]] &&
-    rm       -f  "/$i"                                                    ; done
+    for i in "$path_local_sw___"/*(N@)                                    ; do
+        is_ours "$i"                                                          &&
+        rm -f -- "$i"
+    done
     # finish
-    [[ $1 -eq 1                                                            ]] &&
-    echo "Chroot unmount is complete! Type $2 --setup to reverse."
+    [[ $1 -ne 1                                                            ]] ||
+    echo "Chroot unmount is complete! To reverse: $self____________ --setup"
 }
 
 # ============================================================================ #
@@ -316,44 +760,59 @@ chroot_umount()  {
 
 # perform /chroot_*/ operations or run a command ----------------------------- #
 ####
+# concrete apps ########################
+for i in "${apps____________[@]}"                                         ; do
+    (( $+functions[setup_$i] ))                                               ||
+    die "Unknown app: $i"
+done
 # chroot operations ####################
-[[ $@ == "--backup"                                                        ]] &&
-{ chroot_backup                                                      ; exit 0; }
-[[ $@ == "--info"                                                          ]] &&
-{ echo -e "Location: ${path_chroot_____}/\nSystem:   Debian"                   \
-          "${chroot_suite____} ${chroot_arch_____}"                            \
-          "${chroot_aptsource}\nUser:     ${user____________}"                 \
-          "${user_home_______}\nDisplay:  ${display_________}"       ; exit 0; }
-[[ $@ == "--install"                                                       ]] &&
-{ chroot_install     "$(readlink -f "$0")"                           ; exit 0; }
-[[ $@ == "--restore"                                                       ]] &&
-{ chroot_restore     "$(readlink -f "$0")"                           ; exit 0; }
-[[ $@ == "--setup"*                                                        ]] &&
-{ chroot_setup   1 1 "$(readlink -f "$0")" "$(echo $@                       |  \
-                                            sed -E -e 's/[^+]//g')"  ; exit 0; }
-[[ $@ == "--umount"*                                                       ]] &&
-{ chroot_umount  1   "$(readlink -f "$0")" "$(echo $@                       |  \
-                                            sed -E -e 's/[^+]//g')"  ; exit 0; }
-# hardlink Unix-domain sockets #########
-socket="$((ls -d /tmp/.X*-unix/X${display_________:1}) 2> /dev/null)"
-mkdir  -p "${path_chroot_____}$(dirname "${socket}")"         &> /dev/null
-ln     -f "$socket" "${path_chroot_____}${socket}"            &> /dev/null
-chroot "${path_chroot_____}" setfacl -Rm u:"${user____________}":rwx /tmp/
+case "$1"                                                                     in
+    --backup)                                              chroot_backup; exit;;
+    --info)
+        chroot_suite____="${$(guest_suite):-${chroot_suite____:-stable}}"
+        echo "Location: $path_chroot_____/"
+        echo "System:   Debian $chroot_suite____ $chroot_arch_____"            \
+             "$chroot_aptsource"
+        echo "User:     $user____________ $user_home_______"
+        echo "Display:  $display_________"
+        exit 0                                                                ;;
+    --install)                                            chroot_install; exit;;
+    --restore)                                            chroot_restore; exit;;
+    --setup)                                            chroot_setup 1 1; exit;;
+    --setup+)                                       chroot_setup 1 1 "+"; exit;;
+    --umount)                                            chroot_umount 1; exit;;
+    --umount+)                                       chroot_umount 1 "+"; exit;;
+    --*)                                 die "Unknown option: $1 (see --help)";;
+esac
+find_chroot
+mountpoint -q "$path_chroot_____"/proc                                        ||
+echo "The chroot is not set up, please use $self____________ --setup!" >&2
+share_display
 # enable QEMU bin formats ##############
-for i in $(eval ls $(which qemu-x86_64-static | sed -e 's/x86_64/*/')          |
-sed -E -e 's/(^[^q]+|-[^-]+$)//g')                                        ; do
-update-binfmts --enable $i                                    &> /dev/null; done
+enable_qemu
 # chroot command #######################
-[[ $@ == ""                                                                ]] &&
-runcmd="${user_shell______}"                                                  ||
-runcmd="DISPLAY=${display_________}"
-chroot "${path_chroot_____}" su -l "${user____________}" -P -c "${runcmd} $@"
+runcmd="export DISPLAY=${(qq)display_________}; "
+[[ "$start_folder____" != "$user_home_______"/*                            ]] ||
+runcmd+="cd ${(qq)start_folder____} 2> /dev/null; "
+case $#                                                                       in
+    0)                                        runcmd+="exec $user_shell______";;
+    1)                                                            runcmd+="$1";;
+    *)                                             runcmd+="${(j: :)${(qq)@}}";;
+esac
+# a pseudo-terminal only in a terminal: it would add \r to the output and echo
+# the input of a pipe
+pty_____________=()
+[[ ! -t 0 || ! -t 1                                                        ]] ||
+pty_____________=(-P)
+chroot "$path_chroot_____" su -l "$user____________" "${pty_____________[@]}"  \
+       -c "$runcmd"
+status__________=$?
 
 # ============================================================================ #
 # ==== Finish ================================================================ #
 # ============================================================================ #
 
-exit 0
+exit $status__________
 
 ####
 ####

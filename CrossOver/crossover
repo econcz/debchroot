@@ -1,6 +1,10 @@
 #!/bin/zsh
 
+# let box86/box64 run the x86 programs instead of QEMU
 sudo update-binfmts --disable &> /dev/null
+for f in /proc/sys/fs/binfmt_misc/qemu-{x86_64,i386}(N); do
+    echo -1 | sudo tee "$f" > /dev/null
+done
 /opt/cxoffice/bin/crossover "$@"
 
 ####
